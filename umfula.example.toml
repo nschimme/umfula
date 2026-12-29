@@ -30,6 +30,13 @@ listen = "0.0.0.0:8555"
 # mqtt = "mqtt://user:password@192.0.2.5:1883"  # cameras' detections (Thingino camdet-pub); login optional,
 #                                           # percent-encode odd characters; a bare "192.0.2.5:1883" still works
 # topic = "thingino/{camera}/detections"    # the default
+#
+# For a camera or recorder that publishes on/off or a count instead. Use the lines you need; {camera} = its name.
+# [motion.sensors]
+# motion = "frigate/{camera}/motion"
+# person = "frigate/{camera}/person/active"
+# vehicle = ["frigate/{camera}/car/active", "frigate/{camera}/bus/active"]  # one topic or a list
+# available = "frigate/available"
 
 # One table per stream. Clients play rtsp://<this host>:8554/<name>.
 [streams.front-door]
