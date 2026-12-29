@@ -227,11 +227,11 @@ HomeKit details:
   person = "frigate/{camera}/person/active"   # adds a Person sensor; also vehicle and animal
   available = "frigate/available"             # optional: online/offline
 
-  [motion.cameras.porch]                      # one camera, instead of the topics above
-  motion = "onvif2mqtt/porch/motion"
+  [motion.cameras.driveway]                   # only what is different for one camera
+  vehicle = ["frigate/driveway/car/active", "frigate/driveway/bus/active"]
   ```
 
-  `{camera}` is the stream's name, or the camera name set in its **Motion** section. Messages are `ON`/`OFF`, `true`/`false` or a count (JSON is not read), and a setting can be a list of topics. If nothing happens, the **Motion** section says why. Matter recordings limited to a motion zone need a camera that publishes boxes.
+  `{camera}` is the stream's name, or the camera name set in its **Motion** section. Messages are `ON`/`OFF`, `true`/`false` or a count (JSON is not read), and a setting can be a list of topics (`[]` takes a shared one away from a camera). If nothing happens, the **Motion** section says why. Matter recordings limited to a motion zone need a camera that publishes boxes.
 
 ## Editing sources and clients
 

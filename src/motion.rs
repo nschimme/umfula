@@ -179,7 +179,7 @@ struct Sensors {
 impl Sensors {
     /// Applies one message; false when it is not understood.
     fn message(&mut self, topics: &SensorTopics, topic: &str, payload: &str) -> bool {
-        if topics.available.0.iter().any(|t| t == topic) {
+        if topics.available.list().iter().any(|t| t == topic) {
             if says_gone(payload) {
                 self.gone.insert(topic.to_string());
                 // Its last "on" may never get its "off".
@@ -478,7 +478,7 @@ impl Motion {
             };
         };
         let sensors = c.map(|c| &c.sensors);
-        if let Some(t) = sensors.and_then(|s| topics.available.0.iter().find(|t| s.gone.contains(*t))) {
+        if let Some(t) = sensors.and_then(|s| topics.available.list().iter().find(|t| s.gone.contains(*t))) {
             return Some(format!("{t} says it is offline."));
         }
         let said = |t: &&String| sensors.and_then(|s| s.said.get(*t));
@@ -669,16 +669,20 @@ mod tests {
         }
     }
 
+    fn many(topics: &[&str]) -> Topics {
+        serde_json::from_value(json!(topics)).unwrap()
+    }
+
     fn one(topic: &str) -> Topics {
-        Topics(vec![topic.into()])
+        many(&[topic])
     }
 
     fn topics() -> SensorTopics {
         SensorTopics {
             motion: one("c/motion"),
             person: one("c/person"),
-            vehicle: Topics(vec!["c/car".into(), "c/bus".into()]),
-            available: Topics(vec!["nvr/available".into(), "c/available".into()]),
+            vehicle: many(&["c/car", "c/bus"]),
+            available: many(&["nvr/available", "c/available"]),
             ..Default::default()
         }
     }
@@ -769,11 +773,11 @@ mod tests {
         let t = |name: &str| format!("{base}/{{camera}}/{name}");
         let sensors = SensorTopics {
             person: one(&t("person")),
-            vehicle: Topics(vec![t("car"), t("bus")]),
+            vehicle: many(&[&t("car"), &t("bus")]),
             available: one(&format!("{base}/available")),
             ..Default::default()
         };
-        let cfg = MotionConfig { mqtt: Some(url), topic: Some(t("boxes")), sensors: Some(sensors), cameras: BTreeMap::from([("boxes".into(), SensorTopics::default())]) };
+        let cfg = MotionConfig { mqtt: Some(url), topic: Some(t("boxes")), sensors: Some(sensors), cameras: BTreeMap::from([("boxes".into(), SensorTopics { person: many(&[]), vehicle: many(&[]), ..Default::default() })]) };
         let m = Motion::new(cfg, &BTreeMap::new());
 
         let mut opts = MqttOptions::new(format!("{base}-publisher"), broker.host, broker.port);

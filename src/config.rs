@@ -45,8 +45,8 @@ pub struct MotionConfig {
     /// instead of boxes; `{camera}` = the camera's name.
     #[serde(default)]
     pub sensors: Option<SensorTopics>,
-    /// The same for single cameras, by name, instead of `sensors`. An empty
-    /// table puts that camera back on `topic`.
+    /// What is different for single cameras, by name: a topic here is added to
+    /// `sensors` or takes the place of the one there; `[]` takes it away.
     #[serde(default)]
     pub cameras: BTreeMap<String, SensorTopics>,
 }
@@ -70,10 +70,17 @@ pub struct SensorTopics {
     pub available: Topics,
 }
 
-/// One topic, or a list (a recorder may have one per kind of vehicle).
+/// One topic, or a list (a recorder may have one per kind of vehicle). None =
+/// not set, which for a single camera is not the same as an empty list.
 #[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq)]
 #[serde(from = "OneOrMore")]
-pub struct Topics(pub Vec<String>);
+pub struct Topics(Option<Vec<String>>);
+
+impl Topics {
+    pub fn list(&self) -> &[String] {
+        self.0.as_deref().unwrap_or_default()
+    }
+}
 
 #[derive(Deserialize)]
 #[serde(untagged)]
@@ -84,41 +91,55 @@ enum OneOrMore {
 
 impl From<OneOrMore> for Topics {
     fn from(t: OneOrMore) -> Self {
-        Self(match t {
+        Self(Some(match t {
             OneOrMore::One(t) => vec![t],
             OneOrMore::More(t) => t,
-        })
+        }))
     }
 }
 
 impl SensorTopics {
     /// The sensors' topics: per class (as in `motion::CLASSES`), then motion.
     pub fn sensors(&self) -> [&[String]; 4] {
-        [&self.person.0, &self.vehicle.0, &self.animal.0, &self.motion.0]
+        [self.person.list(), self.vehicle.list(), self.animal.list(), self.motion.list()]
     }
 
     /// Every topic to listen to.
     pub fn all(&self) -> impl Iterator<Item = &String> {
-        self.sensors().into_iter().flatten().chain(&self.available.0)
+        self.sensors().into_iter().flatten().chain(self.available.list())
     }
 
-    /// These topics for one camera; None when no sensor is set.
-    pub fn for_camera(&self, camera: &str) -> Option<Self> {
-        let fill = |t: &Topics| Topics(t.0.iter().map(|t| t.replace("{camera}", camera)).collect());
-        self.sensors().iter().any(|t| !t.is_empty()).then(|| Self {
+    /// These topics, and those of `shared` for what is not set here.
+    fn over(&self, shared: &Self) -> Self {
+        let pick = |own: &Topics, shared: &Topics| if own.0.is_some() { own.clone() } else { shared.clone() };
+        Self {
+            motion: pick(&self.motion, &shared.motion),
+            person: pick(&self.person, &shared.person),
+            vehicle: pick(&self.vehicle, &shared.vehicle),
+            animal: pick(&self.animal, &shared.animal),
+            available: pick(&self.available, &shared.available),
+        }
+    }
+
+    /// These topics with the camera's name filled in.
+    fn named(&self, camera: &str) -> Self {
+        let fill = |t: &Topics| Topics(t.0.as_ref().map(|l| l.iter().map(|t| t.replace("{camera}", camera)).collect()));
+        Self {
             motion: fill(&self.motion),
             person: fill(&self.person),
             vehicle: fill(&self.vehicle),
             animal: fill(&self.animal),
             available: fill(&self.available),
-        })
+        }
     }
 }
 
 impl MotionConfig {
     /// The on/off topics of a camera; None = it publishes boxes on `topic`.
     pub fn sensors_for(&self, camera: &str) -> Option<SensorTopics> {
-        self.cameras.get(camera).or(self.sensors.as_ref())?.for_camera(camera)
+        let shared = self.sensors.clone().unwrap_or_default();
+        let topics = self.cameras.get(camera).map_or_else(|| shared.clone(), |own| own.over(&shared)).named(camera);
+        topics.sensors().iter().any(|t| !t.is_empty()).then_some(topics)
     }
 
     fn check(&self) -> Result<(), String> {
@@ -134,9 +155,6 @@ impl MotionConfig {
                 if t.is_empty() || t.contains(['+', '#']) {
                     return Err(format!("{at}: {t:?} must be one topic, without wildcards"));
                 }
-            }
-            if !s.available.0.is_empty() && s.sensors().iter().all(|t| t.is_empty()) {
-                return Err(format!("{at}: available needs a motion, person, vehicle or animal topic"));
             }
         }
         if let Some(t) = self.sensors.iter().flat_map(|s| s.sensors()).flatten().find(|t| !t.contains("{camera}")) {
@@ -461,23 +479,26 @@ mod tests {
             available = "nvr/available"
             [motion.cameras.porch]
             motion = "bridge/0011/motion"
+            vehicle = []
             [motion.cameras.boxes]
+            person = []
+            vehicle = []
             "#)
         .unwrap();
         let yard = c.sensors_for("yard").unwrap();
-        assert_eq!(yard.person.0, ["nvr/yard/person"]);
-        assert_eq!(yard.vehicle.0, ["nvr/yard/car", "nvr/yard/bus"]);
-        assert_eq!(yard.available.0, ["nvr/available"]);
-        // A camera's own table replaces the shared one; an empty one means boxes.
+        assert_eq!(yard.person.list(), ["nvr/yard/person"]);
+        assert_eq!(yard.vehicle.list(), ["nvr/yard/car", "nvr/yard/bus"]);
+        assert_eq!(yard.available.list(), ["nvr/available"]);
+        // A camera's own table adds, replaces and takes away; with nothing left it publishes boxes.
         let porch = c.sensors_for("porch").unwrap();
-        assert_eq!(porch.motion.0, ["bridge/0011/motion"]);
-        assert!(porch.person.0.is_empty());
+        assert_eq!(porch.motion.list(), ["bridge/0011/motion"]);
+        assert_eq!(porch.person.list(), ["nvr/porch/person"]);
+        assert!(porch.vehicle.list().is_empty());
         assert_eq!(c.sensors_for("boxes"), None);
         assert_eq!(m("").unwrap().sensors_for("yard"), None);
 
         assert!(m("[motion.sensors]\nmotion = \"all/motion\"").is_err(), "the same topic for every camera");
         assert!(m("[motion.sensors]\nmotion = \"+/{camera}\"").is_err(), "wildcard");
-        assert!(m("[motion.sensors]\navailable = \"a\"").is_err(), "no sensor");
         assert!(m("[motion.cameras.\"a/b\"]\nmotion = \"x\"").is_err());
         assert!(Config::parse("[motion.cameras.a]\nmotion = \"x\"").is_err(), "no broker");
     }
