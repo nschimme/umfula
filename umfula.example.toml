@@ -33,10 +33,13 @@ listen = "0.0.0.0:8555"
 #
 # For a camera or recorder that publishes on/off or a count instead. Use the lines you need; {camera} = its name.
 # [motion.sensors]
-# motion = "frigate/{camera}/motion"
-# person = "frigate/{camera}/person/active"
-# vehicle = ["frigate/{camera}/car/active", "frigate/{camera}/bus/active"]  # one topic or a list
-# available = "frigate/available"
+# motion = "frigate/{camera}/motion"          # enough for recording
+# person = "frigate/{camera}/person/active"   # adds a Person sensor; also vehicle and animal
+# available = "frigate/available"             # optional: online/offline
+#
+# [motion.cameras.driveway]                   # one camera, instead of the topics above
+# motion = "frigate/driveway/motion"
+# vehicle = ["frigate/driveway/car/active", "frigate/driveway/bus/active"]  # one topic or a list
 
 # One table per stream. Clients play rtsp://<this host>:8554/<name>.
 [streams.front-door]
