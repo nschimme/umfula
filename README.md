@@ -224,10 +224,10 @@ HomeKit details:
   ```toml
   [motion.sensors]
   motion = "frigate/{camera}/motion"          # enough for recording: Apple Home finds the people, pets, cars and packages
-  person = "frigate/{camera}/person/active"   # optional Person sensor; also vehicle and animal
+  person = "frigate/{camera}/person/active"   # adds a Person sensor; also vehicle and animal
   available = "frigate/available"             # optional: online/offline
 
-  [motion.cameras.porch]                      # a camera with topics of its own
+  [motion.cameras.porch]                      # one camera, instead of the topics above
   motion = "onvif2mqtt/porch/motion"
   ```
 
