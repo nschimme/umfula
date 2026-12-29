@@ -473,12 +473,17 @@ impl Motion {
             return Some(format!("{t} says it is offline."));
         }
         let said = |t: &&String| sensors.and_then(|s| s.said.get(*t));
-        let mut all = topics.sensors().into_iter().flatten();
-        if let Some(t) = all.clone().find(|t| said(t) == Some(&None)) {
+        let all: Vec<&String> = topics.sensors().into_iter().flatten().collect();
+        if let Some(t) = all.iter().find(|t| said(t) == Some(&None)) {
             return Some(format!("{t} says neither on nor off."));
         }
-        let quiet: Vec<&str> = all.by_ref().filter(|t| said(t).is_none()).map(String::as_str).collect();
-        (!quiet.is_empty()).then(|| format!("Nothing yet on {} (many publish only when something changes).", quiet.join(", ")))
+        // One topic that speaks is enough: a camera may never see a bus.
+        if all.iter().any(|t| said(t).is_some()) {
+            return None;
+        }
+        // The motion topic, when there is one: it speaks first.
+        let more = if all.len() > 1 { format!(" and {} more", all.len() - 1) } else { String::new() };
+        Some(format!("Nothing yet on {}{more}. That is normal until something moves.", all.last()?))
     }
 
     /// For the page: a stream's setting and what its connectors are told now.
@@ -820,11 +825,9 @@ mod tests {
         m.set_connected("yard", Some("refused".into()));
         assert!(note("yard").contains("refused"));
         m.set_connected("yard", None);
-        assert!(note("yard").contains("c/bus"), "a topic with nothing on it, maybe mistyped");
-        for t in ["c/motion", "c/person", "c/car", "c/bus"] {
-            m.on_sensor("yard", &topics(), t, b"0");
-        }
-        assert_eq!(note("yard"), "");
+        assert!(note("yard").contains("c/motion and 3 more"), "nothing at all, maybe mistyped");
+        m.on_sensor("yard", &topics(), "c/person", b"0");
+        assert_eq!(note("yard"), "", "it works, whether or not a car ever comes");
         m.on_sensor("yard", &topics(), "c/car", b"{}");
         assert!(note("yard").contains("c/car"));
         m.on_sensor("yard", &topics(), "nvr/available", b"offline");
