@@ -12,6 +12,8 @@ pub struct MediaDesc {
     pub rtpmap: Option<String>,
     /// Text after `a=fmtp:<pt> `.
     pub fmtp: Option<String>,
+    /// `a=sendonly`: a backchannel, which takes audio and sends none (ONVIF).
+    pub send_only: bool,
 }
 
 pub fn parse_media(sdp: &str) -> Vec<MediaDesc> {
@@ -27,9 +29,12 @@ pub fn parse_media(sdp: &str) -> Vec<MediaDesc> {
                 payload_type: pt,
                 rtpmap: None,
                 fmtp: None,
+                send_only: false,
             });
         } else if let Some(cur) = out.last_mut() {
-            if let Some(v) = attr_for(line, "a=rtpmap:", cur.payload_type) {
+            if line == "a=sendonly" {
+                cur.send_only = true;
+            } else if let Some(v) = attr_for(line, "a=rtpmap:", cur.payload_type) {
                 cur.rtpmap.get_or_insert(v);
             } else if let Some(v) = attr_for(line, "a=fmtp:", cur.payload_type) {
                 cur.fmtp.get_or_insert(v);
