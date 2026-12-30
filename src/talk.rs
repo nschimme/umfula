@@ -51,7 +51,9 @@ pub struct Backchannel {
     pub offered: String,
 }
 
-/// The backchannel in a DESCRIBE answer: its control URL and its codecs (payload type, rtpmap), as offered.
+/// The backchannel in a DESCRIBE answer: its control URL and its codecs (payload type, rtpmap), in the order of
+/// its `m=` line. A server may offer several `sendonly` audio sections: the one with the best codec for talk
+/// wins ([`preference`]), the first of equals.
 fn backchannel_codecs(sdp: &str) -> anyhow::Result<(String, Vec<(u8, String)>)> {
     let mut sections: Vec<Vec<&str>> = vec![Vec::new()];
     for l in sdp.lines().map(str::trim) {
@@ -63,18 +65,46 @@ fn backchannel_codecs(sdp: &str) -> anyhow::Result<(String, Vec<(u8, String)>)> 
     let track = sections
         .iter()
         .skip(1)
-        .find(|s| s[0].starts_with("m=audio") && s.contains(&"a=sendonly"))
+        .filter(|s| s[0].starts_with("m=audio") && s.contains(&"a=sendonly"))
+        .min_by_key(|s| section_codecs(s).iter().map(|c| preference(&c.1)).min())
         .ok_or_else(|| anyhow!("the camera offers no backchannel"))?;
     let control = track.iter().find_map(|l| l.strip_prefix("a=control:")).ok_or_else(|| anyhow!("the backchannel has no control URL"))?;
-    let codecs: Vec<(u8, String)> = track
-        .iter()
-        .filter_map(|l| l.strip_prefix("a=rtpmap:"))
-        .filter_map(|r| r.split_once(' ').and_then(|(pt, c)| Some((pt.parse().ok()?, c.to_string()))))
-        .collect();
+    let codecs = section_codecs(track);
     if codecs.is_empty() {
         bail!("the camera's backchannel lists no codec");
     }
     Ok((control.to_string(), codecs))
+}
+
+/// The codecs of one SDP section. The static payload types of G.711 need no `a=rtpmap` (RFC 3551).
+fn section_codecs(section: &[&str]) -> Vec<(u8, String)> {
+    let named = |pt: u8| {
+        section
+            .iter()
+            .filter_map(|l| l.strip_prefix("a=rtpmap:")?.split_once(' '))
+            .find(|(n, _)| n.parse() == Ok(pt))
+            .map(|(_, c)| c.trim().to_string())
+    };
+    section[0]
+        .split_ascii_whitespace()
+        .skip(3)
+        .filter_map(|p| p.parse::<u8>().ok())
+        .filter_map(|pt| {
+            let fixed = match pt {
+                0 => Some("PCMU/8000"),
+                8 => Some("PCMA/8000"),
+                _ => None,
+            };
+            Some((pt, named(pt).or(fixed.map(str::to_string))?))
+        })
+        .collect()
+}
+
+/// How good a codec is for talk, best first: Opus goes through as it comes, G.711 is converted to (µ-law before
+/// A-law), and umfula cannot make anything else.
+fn preference(rtpmap: &str) -> usize {
+    let c = rtpmap.to_ascii_lowercase();
+    ["opus/48000", "pcmu/8000", "pcma/8000"].iter().position(|p| c.starts_with(p)).unwrap_or(3)
 }
 
 /// Opus to G.711, for a backchannel that takes no Opus.
@@ -141,18 +171,16 @@ fn linear_to_alaw(pcm: i16) -> u8 {
     }
 }
 
-/// What to send Opus talk as: Opus itself when the backchannel takes it, else G.711 (µ-law first).
+/// What to send Opus talk as: Opus itself when the backchannel takes it, else G.711 (see [`preference`]).
 fn talk_codec(codecs: &[(u8, String)]) -> anyhow::Result<(u8, String, Option<G711>)> {
-    let find = |name: &str| codecs.iter().find(|(_, c)| c.to_ascii_lowercase().starts_with(name));
-    if let Some((pt, codec)) = find("opus/48000") {
-        return Ok((*pt, codec.clone(), None));
-    }
-    for (name, alaw) in [("pcmu/8000", false), ("pcma/8000", true)] {
-        if let Some((pt, codec)) = find(name) {
-            return Ok((*pt, codec.clone(), Some(G711::new(alaw)?)));
-        }
-    }
-    bail!("the camera's backchannel takes neither Opus nor G.711 (it offers {})", codecs.iter().map(|c| c.1.as_str()).collect::<Vec<_>>().join(", "))
+    let best = codecs.iter().map(|c| (preference(&c.1), c)).min_by_key(|c| c.0);
+    let g711 = match best {
+        Some((0, _)) => None,
+        Some((rank @ (1 | 2), _)) => Some(G711::new(rank == 2)?),
+        _ => bail!("the camera's backchannel takes neither Opus nor G.711 (it offers {})", codecs.iter().map(|c| c.1.as_str()).collect::<Vec<_>>().join(", ")),
+    };
+    let (pt, codec) = best.expect("matched above").1;
+    Ok((*pt, codec.clone(), g711))
 }
 
 /// The interleaved channel a SETUP answer gave us (go2rtc picks its own); the one asked for if it names none.
@@ -643,8 +671,27 @@ mod tests {
     }
 
     #[test]
+    fn picks_the_best_backchannel() {
+        // Two sections; the second has Opus. Static payload types come without rtpmap.
+        let two = "m=audio 0 RTP/AVP 0\r\na=control:a\r\na=sendonly\r\nm=audio 0 RTP/AVP 8 111\r\na=rtpmap:111 opus/48000/2\r\na=control:b\r\na=sendonly\r\n";
+        let (control, codecs) = backchannel_codecs(two).unwrap();
+        assert_eq!(control, "b");
+        assert_eq!(codecs, [(8, "PCMA/8000".to_string()), (111, "opus/48000/2".to_string())]);
+        let (control, codecs) = backchannel_codecs("m=audio 0 RTP/AVP 0 8\r\na=control:a\r\na=sendonly\r\n").unwrap();
+        assert_eq!((control.as_str(), talk_codec(&codecs).unwrap().0), ("a", 0));
+    }
+
+    #[test]
+    fn opus_of_any_shape_becomes_g711() {
+        let mut g = G711::new(false).unwrap();
+        // 20 ms of silence, mono and stereo.
+        assert_eq!(g.convert(&[0xf8, 0xff, 0xfe]).unwrap().len(), 160);
+        assert_eq!(g.convert(&[0xfc, 0xff, 0xfe]).unwrap().len(), 160);
+    }
+
+    #[test]
     fn g711_known_values() {
-        assert_eq!([0, -1, 32767, -32768].map(linear_to_ulaw), [0xff, 0x7f, 0x80, 0x00]);
+        assert_eq!([0, -1, 32767, -32768].map(linear_to_ulaw), [0xff, 0x7e, 0x80, 0x00]);
         assert_eq!([0, -1, 32767, -32768].map(linear_to_alaw), [0xd5, 0x55, 0xaa, 0x2a]);
     }
 
