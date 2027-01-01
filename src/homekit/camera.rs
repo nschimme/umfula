@@ -319,12 +319,13 @@ impl Camera {
             }
         });
         let measured = state.as_ref().map(|s| s.measured());
-        let size = size.or_else(|| measured.and_then(|m| m.height).map(|h| (h * 16 / 9, h)));
+        let size = size.or_else(|| measured.as_ref().and_then(|m| m.height).map(|h| (h * 16 / 9, h)));
         hksv3::StreamFacts {
             name: name.to_string(),
             size: size.map(|(w, h)| (w as u16, h as u16)),
             fps: 25,
             h265,
+            kbps: measured.and_then(|m| m.video_kbps),
         }
     }
 

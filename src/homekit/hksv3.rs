@@ -114,21 +114,28 @@ pub fn bitrates(height: u16) -> (u32, u32) {
     }
 }
 
-/// A stream as the tier table sees it: name, size, frames per second, H.265 already.
+/// A stream as the tier table sees it: name, size, frames per second, H.265 already, measured kbit/s.
 pub struct StreamFacts {
     pub name: String,
     pub size: Option<(u16, u16)>,
     pub fps: u8,
     pub h265: bool,
+    pub kbps: Option<u32>,
 }
 
 /// The tiers: the main stream (High) and the smaller one (Low) when the client has it.
 pub fn tiers(main: &StreamFacts, sub: Option<&StreamFacts>) -> Vec<Tier> {
     let tier = |id: u32, quality: u8, s: &StreamFacts| {
         let (w, h) = s.size.unwrap_or((1920, 1080));
-        // The guide's numbers also for a stream that goes as it is, whatever it really sends: a measured rate
-        // changes from one read to the next, and Home did not open such cameras.
-        let (avg, peak) = bitrates(h);
+        let (mut avg, mut peak) = bitrates(h);
+        // Passed through: say what it really sends, so a viewer budgets for it.
+        if s.h265
+            && let Some(k) = s.kbps
+            && k > avg
+        {
+            avg = k;
+            peak = k + k / 10;
+        }
         Tier { id, quality, width: w, height: h, fps: s.fps.clamp(1, 30), avg_kbps: avg, peak_kbps: peak, stream: s.name.clone(), passthrough: s.h265 }
     };
     let mut out = vec![tier(1, 2, main)];
@@ -656,16 +663,16 @@ mod tests {
 
     #[test]
     fn tiers_follow_the_guide() {
-        let main = StreamFacts { name: "cam".into(), size: Some((2560, 1440)), fps: 25, h265: false };
-        let sub = StreamFacts { name: "cam_sub".into(), size: Some((640, 360)), fps: 25, h265: false };
+        let main = StreamFacts { name: "cam".into(), size: Some((2560, 1440)), fps: 25, h265: false, kbps: Some(2500) };
+        let sub = StreamFacts { name: "cam_sub".into(), size: Some((640, 360)), fps: 25, h265: false, kbps: Some(400) };
         let t = tiers(&main, Some(&sub));
         assert_eq!(t.len(), 2);
         assert_eq!((t[0].quality, t[0].avg_kbps, t[0].peak_kbps), (2, 2800, 3000));
         assert_eq!((t[1].id, t[1].quality, t[1].avg_kbps), (2, 4, 180));
-        // An H.265 camera passes through, with the same numbers.
-        let h265 = StreamFacts { h265: true, ..main };
+        // An H.265 camera passes through: its own rate is stated when higher.
+        let h265 = StreamFacts { h265: true, kbps: Some(4000), ..main };
         let t = tiers(&h265, None);
-        assert_eq!((t[0].avg_kbps, t[0].peak_kbps, t[0].passthrough), (2800, 3000, true));
+        assert_eq!((t[0].avg_kbps, t[0].peak_kbps, t[0].passthrough), (4000, 4400, true));
         let v = video_tiers_tlv(&t);
         let items = tlv::parse(&v).unwrap();
         assert_eq!(tlv::get_u8(&items, 1), Some(2), "H.265");
